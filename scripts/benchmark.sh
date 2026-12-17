@@ -22,13 +22,21 @@ record() { # group system variant iter lat rps err status log
   echo -e "$1\t$2\t$3\t$4\t$5\t$6\t$7\t$8\t$9" >> "$RESULTS"
 }
 
+# harbor-parity fix: several services build the same image tag in parallel,
+# which can race ("image ... already exists"). Retry once.
+compose_build() { # dir
+  (cd "$1" && docker compose build) || { sleep 5; (cd "$1" && docker compose build); }
+}
+
 stack_down() { # dir composefile
   (cd "$1" && docker compose -f "$2" down -v --remove-orphans) >/dev/null 2>&1
 }
 
 parse_wrk() { # stdout -> "lat rps err"
   local out="$1" lat rps err
-  lat=$(echo "$out" | grep '#\[Mean' | tail -1 | sed 's/.*Mean = *//; s/[^0-9.].*//')
+  # harbor-parity fix: wrk2 pads '#[Mean    =   12.3' with several spaces, so
+  # the original 's/.*Mean = *//' never matched and every latency was NA.
+  lat=$(echo "$out" | grep '#\[Mean' | tail -1 | sed -E 's/.*Mean[[:space:]]*=[[:space:]]*//; s/[^0-9.].*//')
   rps=$(echo "$out" | grep 'Requests/sec:' | tail -1 | awk '{print $2}')
   err=$(echo "$out" | grep 'Non-2xx or 3xx responses:' | tail -1 | awk '{print $5}')
   echo "${lat:-NA} ${rps:-NA} ${err:-NA}"
@@ -38,7 +46,7 @@ parse_wrk() { # stdout -> "lat rps err"
 run_hotel() { # dir iter log -> echoes "lat rps err status"
   local dir="$1" iter="$2" tlog="$3"
   local cdir="$dir/hotelReservation"
-  (cd "$cdir" && docker compose build) >> "$tlog" 2>&1 || { echo "NA NA NA BUILD_ERROR"; return; }
+  compose_build "$cdir" >> "$tlog" 2>&1 || { echo "NA NA NA BUILD_ERROR"; return; }
   stack_down "$cdir" docker-compose.yml
   (cd "$cdir" && docker compose up -d) >> "$tlog" 2>&1 || { stack_down "$cdir" docker-compose.yml; echo "NA NA NA UP_ERROR"; return; }
   sleep $STARTUP_WAIT
@@ -88,7 +96,7 @@ run_media() { # dir iter log
 # ---------- martian-bank-demo ----------
 run_martian() { # dir iter log
   local dir="$1" iter="$2" tlog="$3"
-  (cd "$dir" && docker compose build) >> "$tlog" 2>&1 || { echo "NA NA NA BUILD_ERROR"; return; }
+  compose_build "$dir" >> "$tlog" 2>&1 || { echo "NA NA NA BUILD_ERROR"; return; }
   stack_down "$dir" docker-compose.yaml
   (cd "$dir" && docker compose up -d) >> "$tlog" 2>&1 || { stack_down "$dir" docker-compose.yaml; echo "NA NA NA UP_ERROR"; return; }
   sleep $STARTUP_WAIT
