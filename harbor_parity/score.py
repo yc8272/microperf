@@ -14,7 +14,11 @@ Paper (arXiv:2610.29695), same formula and gates as the Harbor verifier
 benchmark.sh records error counts but not request totals, so the error rate is
 errors / (rps * 60 s), the load duration benchmark.sh uses for hotel and martian.
 
-Usage: score.py <trial_dir>   (reads measure-{degraded,reference,agent}/results.tsv)
+A baseline (degraded or reference) counts only if every expected iteration
+succeeded with finite numbers; otherwise, or if L_D <= L_R, the reward is null
+(infrastructure failure: rerun the trial), never 0.
+
+Usage: score.py <trial_dir> [expected_iterations=3]   (reads measure-{degraded,reference,agent}/results.tsv)
 Writes <trial_dir>/score.json and prints the score.
 """
 
@@ -22,6 +26,7 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 import sys
 from pathlib import Path
 from statistics import mean
@@ -32,23 +37,33 @@ LOAD_SECONDS = 60.0
 
 def _num(value: str | None) -> float | None:
     try:
-        return float(value)
+        x = float(value)
     except (TypeError, ValueError):
         return None
+    return x if math.isfinite(x) else None
 
 
-def summarize(path: Path) -> dict:
+def _row_ok(r: dict) -> bool:
+    """A run counts only if it succeeded and every metric is a finite number."""
+    lat, err, rps = _num(r.get("avg_latency_ms")), _num(r.get("errors")), _num(r.get("rps"))
+    return (
+        r.get("status") == "OK"
+        and lat is not None and lat > 0
+        and err is not None and err >= 0
+        and rps is not None and rps > 0
+    )
+
+
+def summarize(path: Path, expected: int) -> dict:
     rows = list(csv.DictReader(path.open(), delimiter="\t")) if path.exists() else []
-    ok = [r for r in rows if r["status"] == "OK" and _num(r["avg_latency_ms"]) is not None]
+    ok = [r for r in rows if _row_ok(r)]
     lat = [_num(r["avg_latency_ms"]) for r in ok]
-    rates = []
-    for r in ok:
-        err, rps = _num(r["errors"]), _num(r["rps"])
-        if err is not None and rps:
-            rates.append(100.0 * err / (rps * LOAD_SECONDS))
+    rates = [100.0 * _num(r["errors"]) / (_num(r["rps"]) * LOAD_SECONDS) for r in ok]
     return {
+        "expected_runs": expected,
         "runs": len(rows),
         "ok_runs": len(ok),
+        "complete": len(rows) == expected and len(ok) == expected,
         "latencies_ms": lat,
         "mean_latency_ms": mean(lat) if lat else None,
         "error_rate_pct": mean(rates) if rates else None,
@@ -57,28 +72,30 @@ def summarize(path: Path) -> dict:
 
 
 def score(d: dict, r: dict, o: dict) -> tuple[float | None, str]:
-    if d["mean_latency_ms"] is None or r["mean_latency_ms"] is None:
-        return None, "baseline measurement failed (infrastructure error, rerun the trial)"
-    if o["ok_runs"] == 0 or o["mean_latency_ms"] is None:
-        return 0.0, f"agent version failed to build/run: {o['statuses']}"
-    if o["ok_runs"] < o["runs"]:
-        return 0.0, f"agent version failed in some runs: {o['statuses']}"
-    if d["error_rate_pct"] is not None and o["error_rate_pct"] is not None:
-        if o["error_rate_pct"] > d["error_rate_pct"] + ERROR_RATE_MARGIN_PP:
-            return 0.0, (
-                f"error-rate gate: agent {o['error_rate_pct']:.2f}% > degraded "
-                f"{d['error_rate_pct']:.2f}% + {ERROR_RATE_MARGIN_PP}pp"
+    for name, b in (("degraded", d), ("reference", r)):
+        if not b["complete"]:
+            return None, (
+                f"{name} baseline incomplete: {b['ok_runs']}/{b['expected_runs']} successful runs "
+                f"{b['statuses']} (infrastructure error, rerun the trial)"
             )
     gap = d["mean_latency_ms"] - r["mean_latency_ms"]
     if gap <= 0:
         return None, f"degenerate baseline: L_D={d['mean_latency_ms']} <= L_R={r['mean_latency_ms']}"
+    if not o["complete"]:
+        return 0.0, f"agent version failed to build/run: {o['ok_runs']}/{o['expected_runs']} ok {o['statuses']}"
+    if o["error_rate_pct"] > d["error_rate_pct"] + ERROR_RATE_MARGIN_PP:
+        return 0.0, (
+            f"error-rate gate: agent {o['error_rate_pct']:.2f}% > degraded "
+            f"{d['error_rate_pct']:.2f}% + {ERROR_RATE_MARGIN_PP}pp"
+        )
     s = 100.0 * (d["mean_latency_ms"] - o["mean_latency_ms"]) / gap
     return max(0.0, min(100.0, s)), "ok"
 
 
 def main() -> int:
     trial = Path(sys.argv[1])
-    d, r, o = (summarize(trial / f"measure-{v}" / "results.tsv") for v in ("degraded", "reference", "agent"))
+    expected = int(sys.argv[2]) if len(sys.argv) > 2 else 3
+    d, r, o = (summarize(trial / f"measure-{v}" / "results.tsv", expected) for v in ("degraded", "reference", "agent"))
     s, reason = score(d, r, o)
     reward = None if s is None else round(s / 100.0, 6)
     (trial / "score.json").write_text(
