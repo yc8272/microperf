@@ -11,15 +11,16 @@ REPO_ROOT="$1"
 RUN_DIR="$2"
 mkdir -p "$RUN_DIR/logs"
 RESULTS="$RUN_DIR/results.tsv"
-[ -f "$RESULTS" ] || echo -e "group\tsystem\tvariant\titer\tavg_latency_ms\trps\terrors\tstatus\tlog" > "$RESULTS"
+# harbor-parity: total_requests column added (hotel, martian), for the error rate.
+[ -f "$RESULTS" ] || echo -e "group\tsystem\tvariant\titer\tavg_latency_ms\trps\terrors\ttotal_requests\tstatus\tlog" > "$RESULTS"
 META="$RUN_DIR/meta.log"
 STARTUP_WAIT=30
 ITERATIONS=3
 
 log() { echo "[$(date '+%F %T')] $*" | tee -a "$META"; }
 
-record() { # group system variant iter lat rps err status log
-  echo -e "$1\t$2\t$3\t$4\t$5\t$6\t$7\t$8\t$9" >> "$RESULTS"
+record() { # group system variant iter lat rps err total status log
+  echo -e "$1\t$2\t$3\t$4\t$5\t$6\t$7\t$8\t$9\t${10}" >> "$RESULTS"
 }
 
 # harbor-parity fix: several services build the same image tag in parallel,
@@ -32,23 +33,32 @@ stack_down() { # dir composefile
   (cd "$1" && docker compose -f "$2" down -v --remove-orphans) >/dev/null 2>&1
 }
 
-parse_wrk() { # stdout -> "lat rps err"
-  local out="$1" lat rps err
+parse_wrk() { # stdout -> "lat rps err total"
+  local out="$1" lat rps err total timeouts
   # harbor-parity fix: wrk2 pads '#[Mean    =   12.3' with several spaces, so
   # the original 's/.*Mean = *//' never matched and every latency was NA.
   lat=$(echo "$out" | grep '#\[Mean' | tail -1 | sed -E 's/.*Mean[[:space:]]*=[[:space:]]*//; s/[^0-9.].*//')
   rps=$(echo "$out" | grep 'Requests/sec:' | tail -1 | awk '{print $2}')
   err=$(echo "$out" | grep 'Non-2xx or 3xx responses:' | tail -1 | awk '{print $5}')
-  echo "${lat:-NA} ${rps:-NA} ${err:-NA}"
+  # harbor-parity fixes (same as the Harbor adapter's runners.sh):
+  #  - wrk2 prints no Non-2xx line when there are none: that is 0 errors, not NA;
+  #  - timed-out requests are errors (paper App. L). wrk2 reports them only on a
+  #    "Socket errors: ... timeout D" line and leaves them out of "N requests in";
+  #  - the request total is recorded, so the error rate is errors / total.
+  total=$(echo "$out" | grep -E '^[[:space:]]*[0-9]+ requests in' | tail -1 | awk '{print $1}')
+  timeouts=$(echo "$out" | grep 'Socket errors:' | tail -1 | sed -nE 's/.*timeout[[:space:]]+([0-9]+).*/\1/p')
+  err=$(( ${err:-0} + ${timeouts:-0} ))
+  [ -n "$total" ] && total=$(( total + ${timeouts:-0} ))
+  echo "${lat:-NA} ${rps:-NA} ${err} ${total:-NA}"
 }
 
 # ---------- hotel ----------
-run_hotel() { # dir iter log -> echoes "lat rps err status"
+run_hotel() { # dir iter log -> echoes "lat rps err total status"
   local dir="$1" iter="$2" tlog="$3"
   local cdir="$dir/hotelReservation"
-  compose_build "$cdir" >> "$tlog" 2>&1 || { echo "NA NA NA BUILD_ERROR"; return; }
+  compose_build "$cdir" >> "$tlog" 2>&1 || { echo "NA NA NA NA BUILD_ERROR"; return; }
   stack_down "$cdir" docker-compose.yml
-  (cd "$cdir" && docker compose up -d) >> "$tlog" 2>&1 || { stack_down "$cdir" docker-compose.yml; echo "NA NA NA UP_ERROR"; return; }
+  (cd "$cdir" && docker compose up -d) >> "$tlog" 2>&1 || { stack_down "$cdir" docker-compose.yml; echo "NA NA NA NA UP_ERROR"; return; }
   sleep $STARTUP_WAIT
   local out
   out=$(cd "$dir" && timeout 200 ./wrk2/wrk -t 4 -c 100 -d 60s -L \
@@ -89,6 +99,7 @@ run_media() { # dir iter log
   echo "$out" >> "$tlog"
   stack_down "$cdir" docker-compose.yml
   local parsed; parsed=$(parse_wrk "$out")
+  parsed="${parsed% *}"   # harbor-parity: media keeps the original 3 metric fields
   [ "${parsed%% *}" = "NA" ] && parsed="$parsed TEST_ERROR" || parsed="$parsed OK"
   echo "$parsed"
 }
@@ -96,23 +107,25 @@ run_media() { # dir iter log
 # ---------- martian-bank-demo ----------
 run_martian() { # dir iter log
   local dir="$1" iter="$2" tlog="$3"
-  compose_build "$dir" >> "$tlog" 2>&1 || { echo "NA NA NA BUILD_ERROR"; return; }
+  compose_build "$dir" >> "$tlog" 2>&1 || { echo "NA NA NA NA BUILD_ERROR"; return; }
   stack_down "$dir" docker-compose.yaml
-  (cd "$dir" && docker compose up -d) >> "$tlog" 2>&1 || { stack_down "$dir" docker-compose.yaml; echo "NA NA NA UP_ERROR"; return; }
+  (cd "$dir" && docker compose up -d) >> "$tlog" 2>&1 || { stack_down "$dir" docker-compose.yaml; echo "NA NA NA NA UP_ERROR"; return; }
   sleep $STARTUP_WAIT
   (cd "$dir" && docker compose exec -T locust python seed_data.py) >> "$tlog" 2>&1 \
-    || { stack_down "$dir" docker-compose.yaml; echo "NA NA NA SEED_ERROR"; return; }
+    || { stack_down "$dir" docker-compose.yaml; echo "NA NA NA NA SEED_ERROR"; return; }
   (cd "$dir" && timeout 400 docker compose exec -T locust /bin/sh ./locust.sh \
       -d 60s -u 60 -r 5 -m direct -o report) >> "$tlog" 2>&1
   local cid; cid=$(cd "$dir" && docker compose ps -q locust 2>/dev/null)
   [ -n "$cid" ] && docker cp "$cid:/service/report" "$tlog.report" >> "$tlog" 2>&1
   stack_down "$dir" docker-compose.yaml
-  local lat rps err
+  local lat rps err total
   lat=$(grep 'Average Latency (ms):' "$tlog.report" 2>/dev/null | awk '{print $4}')
   rps=$(grep 'Throughput (completed req/s):' "$tlog.report" 2>/dev/null | awk '{print $4}')
   err=$(grep 'Total Failures:' "$tlog.report" 2>/dev/null | awk '{print $3}')
-  [ -z "$lat" ] && { echo "NA NA NA TEST_ERROR"; return; }
-  echo "$lat ${rps:-NA} ${err:-NA} OK"
+  # harbor-parity: record the request total (report line "Total Requests: N").
+  total=$(grep -E 'Total Requests:' "$tlog.report" 2>/dev/null | awk '{print $3}')
+  [ -z "$lat" ] && { echo "NA NA NA NA TEST_ERROR"; return; }
+  echo "$lat ${rps:-NA} ${err:-NA} ${total:-NA} OK"
 }
 
 # ---------- robot-shop ----------
@@ -195,8 +208,12 @@ for group in strong-base instances; do
       for iter in $(seq 1 $ITERATIONS); do
         tlog="$RUN_DIR/logs/${group}__${system}__${variant}__iter${iter}.log"
         res=$( "$fn" "$vdir" "$iter" "$tlog" < /dev/null )
-        read -r lat rps err status <<< "$res"
-        record "$group" "$system" "$variant" "$iter" "$lat" "$rps" "$err" "$status" "$tlog"
+        # harbor-parity: hotel and martian also report a request total.
+        # shellcheck disable=SC2086
+        set -- $res
+        if [ $# -ge 5 ]; then lat=$1 rps=$2 err=$3 total=$4 status=$5
+        else lat=$1 rps=$2 err=$3 total=NA status=${4:-TEST_ERROR}; fi
+        record "$group" "$system" "$variant" "$iter" "$lat" "$rps" "$err" "$total" "$status" "$tlog"
         log "    iter$iter: lat=$lat rps=$rps err=$err $status"
       done
     done

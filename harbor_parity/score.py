@@ -11,8 +11,9 @@ Paper (arXiv:2610.29695), same formula and gates as the Harbor verifier
   Score 0 if the agent's version fails any iteration, or if its error rate is
   more than 1 percentage point above the degraded one.
 
-benchmark.sh records error counts but not request totals, so the error rate is
-errors / (rps * 60 s), the load duration benchmark.sh uses for hotel and martian.
+Error rate: errors / total requests, as in the Harbor verifier (the fork's
+benchmark.sh records the total for hotel and martian; wrk2 timeouts count as
+errors and requests on both sides).
 
 A baseline (degraded or reference) counts only if every expected iteration
 succeeded with finite numbers; otherwise, or if L_D <= L_R, the reward is null
@@ -32,7 +33,6 @@ from pathlib import Path
 from statistics import mean
 
 ERROR_RATE_MARGIN_PP = 1.0
-LOAD_SECONDS = 60.0
 
 
 def _num(value: str | None) -> float | None:
@@ -45,12 +45,12 @@ def _num(value: str | None) -> float | None:
 
 def _row_ok(r: dict) -> bool:
     """A run counts only if it succeeded and every metric is a finite number."""
-    lat, err, rps = _num(r.get("avg_latency_ms")), _num(r.get("errors")), _num(r.get("rps"))
+    lat, err, total = _num(r.get("avg_latency_ms")), _num(r.get("errors")), _num(r.get("total_requests"))
     return (
         r.get("status") == "OK"
         and lat is not None and lat > 0
         and err is not None and err >= 0
-        and rps is not None and rps > 0
+        and total is not None and total > 0
     )
 
 
@@ -58,7 +58,7 @@ def summarize(path: Path, expected: int) -> dict:
     rows = list(csv.DictReader(path.open(), delimiter="\t")) if path.exists() else []
     ok = [r for r in rows if _row_ok(r)]
     lat = [_num(r["avg_latency_ms"]) for r in ok]
-    rates = [100.0 * _num(r["errors"]) / (_num(r["rps"]) * LOAD_SECONDS) for r in ok]
+    rates = [100.0 * _num(r["errors"]) / _num(r["total_requests"]) for r in ok]
     return {
         "expected_runs": expected,
         "runs": len(rows),

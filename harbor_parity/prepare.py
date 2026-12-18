@@ -4,7 +4,10 @@
 Step "agent" (before the agent runs) creates, under <trial_dir>:
 
     agent/instances/<system>/<variant>/       copy the agent edits        (L_O)
+                                              (mounted in the agent container as
+                                              /workspace/system, as in Harbor)
     prompt.txt                                upstream agents/prompt.txt, rendered
+                                              with {work_dir} = /workspace/system
     trial.env                                 SYSTEM / VARIANT / WORK_DIR for run_parity.sh
 
 Step "baselines" (after the agent finishes, so the reference is not sitting next
@@ -70,6 +73,10 @@ MISSING_ENV_FILES = {
     },
 }
 
+# Where the agent container mounts the workspace: the same path as the Harbor task,
+# and free of the variant name (which names the injected anti-pattern).
+PROMPT_WORK_DIR = "/workspace/system"
+
 # Same files clean_instance.sh drops; the Harbor adapter skips them too.
 IGNORE = shutil.ignore_patterns(".git", ".measurement_counter", "CLAUDE.md", "measure.py", "results")
 
@@ -98,10 +105,10 @@ def copy(src: Path, dst: Path, system: str) -> None:
             path.write_text(content)
 
 
-def render_prompt(template: str, work_dir: Path) -> str:
+def render_prompt(template: str, work_dir: str) -> str:
     # The Harbor instruction.md is this same text without the two section labels.
     lines = [l for l in template.splitlines() if l.strip() not in ("system prompt:", "user instruction:")]
-    return "\n".join(lines).replace("{work_dir}", str(work_dir)).strip() + "\n"
+    return "\n".join(lines).replace("{work_dir}", work_dir).strip() + "\n"
 
 
 def main() -> int:
@@ -119,7 +126,7 @@ def main() -> int:
             raise SystemExit(f"{trial} already exists")
         work_dir = trial / "agent" / "instances" / system / variant
         copy(instance, work_dir, system)
-        (trial / "prompt.txt").write_text(render_prompt((root / "agents" / "prompt.txt").read_text(), work_dir))
+        (trial / "prompt.txt").write_text(render_prompt((root / "agents" / "prompt.txt").read_text(), PROMPT_WORK_DIR))
         (trial / "trial.env").write_text(f"SYSTEM={system}\nVARIANT={variant}\nWORK_DIR={work_dir}\n")
         print(f"{task}: {system}/{variant} -> {work_dir}")
     else:
