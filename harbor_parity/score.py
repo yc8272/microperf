@@ -12,8 +12,8 @@ Paper (arXiv:2610.29695), same formula and gates as the Harbor verifier
   more than 1 percentage point above the degraded one.
 
 Error rate: errors / total requests, as in the Harbor verifier (the fork's
-benchmark.sh records the total for hotel and martian; wrk2 timeouts count as
-errors and requests on both sides).
+benchmark.sh records the total for hotel and martian; wrk2 socket errors,
+timeouts included, count as errors and requests on both sides).
 
 A baseline (degraded or reference) counts only if every expected iteration
 succeeded with finite numbers; otherwise, or if L_D <= L_R, the reward is null

@@ -49,7 +49,7 @@ MISSING_ENV_FILES = {
             "VITE_TRANSFER_URL=http://dashboard:5000/transaction\n"
             "VITE_LOAN_URL=http://dashboard:5000/loan\n"
         ),
-        "customer-auth/.env": _DB_URL + 'JWT_SECRET="microperf-benchmark-not-a-secret"\n',
+        "customer-auth/.env": _DB_URL + 'JWT_SECRET="dev-jwt-secret"\n',
         "atm-locator/.env": _DB_URL,
         "accounts/.env": _DB_URL,
         "loan/.env": _DB_URL,

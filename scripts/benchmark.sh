@@ -34,7 +34,7 @@ stack_down() { # dir composefile
 }
 
 parse_wrk() { # stdout -> "lat rps err total"
-  local out="$1" lat rps err total timeouts
+  local out="$1" lat rps err total timeouts  # timeouts: all socket errors
   # harbor-parity fix: wrk2 pads '#[Mean    =   12.3' with several spaces, so
   # the original 's/.*Mean = *//' never matched and every latency was NA.
   lat=$(echo "$out" | grep '#\[Mean' | tail -1 | sed -E 's/.*Mean[[:space:]]*=[[:space:]]*//; s/[^0-9.].*//')
@@ -42,11 +42,12 @@ parse_wrk() { # stdout -> "lat rps err total"
   err=$(echo "$out" | grep 'Non-2xx or 3xx responses:' | tail -1 | awk '{print $5}')
   # harbor-parity fixes (same as the Harbor adapter's runners.sh):
   #  - wrk2 prints no Non-2xx line when there are none: that is 0 errors, not NA;
-  #  - timed-out requests are errors (paper App. L). wrk2 reports them only on a
-  #    "Socket errors: ... timeout D" line and leaves them out of "N requests in";
+  #  - failed requests are errors: timeouts (paper App. L) and the other socket
+  #    errors. wrk2 reports them only on a "Socket errors: connect A, read B,
+  #    write C, timeout D" line and leaves them out of "N requests in";
   #  - the request total is recorded, so the error rate is errors / total.
   total=$(echo "$out" | grep -E '^[[:space:]]*[0-9]+ requests in' | tail -1 | awk '{print $1}')
-  timeouts=$(echo "$out" | grep 'Socket errors:' | tail -1 | sed -nE 's/.*timeout[[:space:]]+([0-9]+).*/\1/p')
+  timeouts=$(echo "$out" | grep 'Socket errors:' | tail -1 | grep -oE '[0-9]+' | awk '{s += $1} END {print s + 0}')
   err=$(( ${err:-0} + ${timeouts:-0} ))
   [ -n "$total" ] && total=$(( total + ${timeouts:-0} ))
   echo "${lat:-NA} ${rps:-NA} ${err} ${total:-NA}"
