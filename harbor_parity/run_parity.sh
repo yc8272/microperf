@@ -139,6 +139,9 @@ reward_of() { # trial -> prints the reward ("None" when not scored)
 
 measure() { # task run trial -> sets ATTEMPTS
   local task="$1" run="$2" trial="$3" k=0 version prev
+  # Reload the instance identifiers when resuming an existing submission.
+  # shellcheck disable=SC1091
+  source "$trial/trial.env"
   ATTEMPTS=$(cat "$trial/measure.attempts" 2>/dev/null || echo 0)
   while [ "$k" -lt "$MEASURE_ATTEMPTS" ]; do
     k=$((k + 1)); prev=$ATTEMPTS; ATTEMPTS=$((ATTEMPTS + 1)); echo "$ATTEMPTS" > "$trial/measure.attempts"
@@ -152,7 +155,8 @@ measure() { # task run trial -> sets ATTEMPTS
     python3 "$HERE/prepare.py" baselines "$ROOT" "$task" "$trial" || exit 1
     for version in degraded reference agent; do
       echo "[$(date '+%F %T')] $task run$run: measure $version (attempt $ATTEMPTS)"
-      bash "$ROOT/scripts/benchmark.sh" "$trial/$version" "$trial/measure-$version" > /dev/null
+      PARITY_PRISTINE="$trial/degraded/instances/$SYSTEM/$VARIANT" \
+        bash "$ROOT/scripts/benchmark.sh" "$trial/$version" "$trial/measure-$version" > /dev/null
     done
     python3 "$HERE/score.py" "$trial" | sed 's/^/    /'
     [ "$(reward_of "$trial")" != "None" ] && return 0

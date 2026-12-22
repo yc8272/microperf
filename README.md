@@ -45,3 +45,19 @@ documented in their directories.
 
 - These systems are derived from public open-source microservice benchmarks;
   please refer to the respective upstream projects for their licenses.
+
+
+## Reproducing the Harbor comparison
+
+Use Linux x86-64, Docker with privileged containers, Docker Compose with `!reset` support, Python 3 and `lua-socket`. The original runner launches the agent in its own container, then measures the degraded, reference and submitted versions sequentially on the host. Keep this host free of concurrent benchmarks.
+
+```bash
+# Start in this fork and export ANTHROPIC_API_KEY and ANTHROPIC_BASE_URL separately.
+harbor_parity/run_parity.sh --agent nop --out results/nop \
+  hotel-c2 hotel-c2s hotel-n hotel-s martian-c2 martian-nh
+harbor_parity/run_parity.sh --agent claude-code --agent-version 2.1.346 \
+  --model deepseek-v4.1-flash --runs 3 --out results/parity \
+  hotel-c2 hotel-c2s hotel-n hotel-s martian-c2 martian-nh
+```
+
+The second command runs the original side alone. For the paired schedule, use the [adapter reproduction loop](https://github.com/yc8272/adapters/blob/microperf-adapter/src/microperf/README.md#reproduction). The published comparison used fork `b668a6e` and adapter `3c7f39a` before image isolation and the tracing header correction. Each output directory contains `summary.tsv` and per-task trial directories with `score.json`, the agent log and the measurement records. Use a fresh output directory when the code changes because the runner resumes completed trials.

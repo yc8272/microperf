@@ -105,6 +105,16 @@ def copy(src: Path, dst: Path, system: str) -> None:
             path.write_text(content)
 
 
+def restore_tracing_header(tree: Path, reference: Path) -> None:
+    """Restore the upstream attribution without changing the injected Go code."""
+    rel = Path("hotelReservation/tracing/mux.go")
+    target = tree / rel
+    header, body = target.read_bytes().split(b"\n", 1)
+    if header == b"// Copyright (c) microperf-benchmark contributors.":
+        original = (reference / rel).read_bytes().split(b"\n", 1)[0]
+        target.write_bytes(original + b"\n" + body)
+
+
 def render_prompt(template: str, work_dir: str) -> str:
     # The Harbor instruction.md is this same text without the two section labels.
     lines = [l for l in template.splitlines() if l.strip() not in ("system prompt:", "user instruction:")]
@@ -120,18 +130,24 @@ def main() -> int:
     system, variant = resolve(repo, task)
     base = SYSTEMS[system][0]
     instance = repo / "instances" / system / variant
+    ref = repo / "strong-base" / system / base
 
     if step == "agent":
         if trial.exists():
             raise SystemExit(f"{trial} already exists")
         work_dir = trial / "agent" / "instances" / system / variant
         copy(instance, work_dir, system)
+        if system == "hotel":
+            restore_tracing_header(work_dir, ref)
         (trial / "prompt.txt").write_text(render_prompt((root / "agents" / "prompt.txt").read_text(), PROMPT_WORK_DIR))
         (trial / "trial.env").write_text(f"SYSTEM={system}\nVARIANT={variant}\nWORK_DIR={work_dir}\n")
         print(f"{task}: {system}/{variant} -> {work_dir}")
     else:
-        copy(instance, trial / "degraded" / "instances" / system / variant, system)
-        copy(repo / "strong-base" / system / base, trial / "reference" / "strong-base" / system / base, system)
+        degraded = trial / "degraded" / "instances" / system / variant
+        copy(instance, degraded, system)
+        if system == "hotel":
+            restore_tracing_header(degraded, ref)
+        copy(ref, trial / "reference" / "strong-base" / system / base, system)
     return 0
 
 
