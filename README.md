@@ -49,7 +49,7 @@ documented in their directories.
 
 ## Reproducing the Harbor comparison
 
-Use Linux x86-64, Docker with privileged containers, Docker Compose with `!reset` support, Python 3 and `lua-socket`. The original runner launches the agent in its own container, then measures the degraded, reference and submitted versions sequentially on the host. Keep this host free of concurrent benchmarks.
+Use Linux x86-64, Docker with privileged containers, Docker Compose 2.31 or newer, Python 3 and `lua-socket`. The original runner launches the agent in its own container, then measures the degraded, reference and submitted versions sequentially on the host. Keep this host free of concurrent benchmarks.
 
 ```bash
 # Start in this fork and export ANTHROPIC_API_KEY and ANTHROPIC_BASE_URL separately.
